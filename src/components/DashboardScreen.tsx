@@ -1,306 +1,176 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { Plus } from 'lucide-react';
 import { useAppState } from '../context/AppContext';
-import { api } from '../lib/api';
-import { formatDistance, localizeServerText } from '../lib/units';
+import { activeReminderInfos, completeReminder, snoozeReminder, serviceLabel, todayISO, ReminderInfo } from '../lib/service';
 import { formatCurrencyValue } from '../lib/i18n';
-import { 
-  Car, AlertTriangle, CheckCircle, ChevronRight, Sparkles, DollarSign, CalendarCheck, HelpCircle
-} from 'lucide-react';
+import { ReminderType } from '../types';
+import VehicleCard, { nextFor } from './VehicleCard';
+import { VehicleDialog } from './dialogs';
+import { btn, SectionTitle } from './ui';
 
-export default function DashboardScreen() {
-  const { 
-    vehicles, 
-    globalAlerts, 
-    navigateTo, 
-    refreshAllData, 
-    unitPreference, 
-    currencyPreference, 
-    languagePreference, 
-    t 
-  } = useAppState();
-  const [completingId, setCompletingId] = useState<string | null>(null);
-
-  // Statistics calculation across all vehicles
-  const totalVehicles = vehicles.length;
-  
-  // Aggregate notifications that require action
-  const overdueAlerts = globalAlerts?.overdue || [];
-  const dueAlerts = globalAlerts?.due || [];
-  const activeAlertsCount = overdueAlerts.length + dueAlerts.length;
-
-  const totalLogsCount = vehicles.reduce((acc, curr) => acc + (curr.logsCount || 0), 0);
-  const totalSpendThisYear = vehicles.reduce((acc, curr) => acc + (curr.totalSpendThisYear || 0), 0);
-  const totalSpendAllTime = vehicles.reduce((acc, curr) => acc + (curr.totalSpend || 0), 0);
-
-  const handleResolveReminder = async (vehicleId: string, id: string) => {
+function NextUpCard({ info }: { info: ReminderInfo }) {
+  const { refreshAllData, languagePreference, tx } = useAppState();
+  const [busy, setBusy] = useState(false);
+  const urgent = info.status !== 'upcoming';
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
     try {
-      setCompletingId(id);
-      await api.reminders.complete(vehicleId, id);
+      await fn();
       await refreshAllData();
-    } catch (err) {
-      console.error('Could not complete reminder alert update:', err);
     } finally {
-      setCompletingId(null);
+      setBusy(false);
     }
   };
+  const snoozeLabel = info.reminder.type === ReminderType.MILEAGE ? tx('Snooze 500 km', '延後 500 km') : tx('Snooze a week', '延後一週');
+  const car = `${info.vehicle.year} ${info.vehicle.make} ${info.vehicle.model}`;
 
   return (
-    <div className="space-y-6">
-      {/* Welcome & Overview Header */}
-      <div className="bg-slate-900 text-white rounded-2xl p-6 relative overflow-hidden shadow-lg">
-        <div className="absolute right-0 bottom-0 translate-x-12 translate-y-12 opacity-10 pointer-events-none">
-          <Car className="h-64 w-64" />
+    <section
+      aria-label={tx('Next up', '下一項保養')}
+      className={`rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:flex-wrap sm:items-end sm:justify-between gap-4 ${urgent ? 'bg-urgent text-white' : 'bg-white'}`}
+    >
+      <div className="min-w-0">
+        <p className={`text-xs font-bold uppercase tracking-[0.12em] ${urgent ? 'text-urgent-soft' : 'text-brand'}`}>{tx('Next up', '下一項保養')}</p>
+        <h2 className="mt-1 font-display text-[28px] sm:text-[34px] leading-[1.05] font-extrabold tracking-tight">{serviceLabel(info.reminder.serviceType, languagePreference)}</h2>
+        <p className={`mt-2 text-[15px] ${urgent ? 'text-urgent-soft' : 'text-gray-600'}`}>
+          {info.whenText} · {info.targetText} · {car}
+        </p>
+      </div>
+      <div className="flex gap-2.5">
+        <button
+          disabled={busy}
+          onClick={() => run(() => completeReminder(info.vehicle, info.reminder))}
+          className={`flex-1 sm:flex-none h-12 px-3 sm:px-6 rounded-2xl font-bold whitespace-nowrap cursor-pointer disabled:opacity-60 ${urgent ? 'bg-white text-gray-900 hover:bg-gray-100' : 'bg-brand text-white hover:brightness-110'}`}
+        >
+          {tx('Done', '完成')}
+        </button>
+        <button
+          disabled={busy}
+          onClick={() => run(() => snoozeReminder(info.vehicle, info.reminder))}
+          className={`flex-1 sm:flex-none h-12 px-3 sm:px-5 rounded-2xl font-semibold whitespace-nowrap cursor-pointer disabled:opacity-60 ${urgent ? 'border-[1.5px] border-white/60 text-white hover:bg-white/10' : 'border border-gray-300 text-gray-900 hover:bg-gray-50'}`}
+        >
+          {snoozeLabel}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+export default function DashboardScreen() {
+  const { vehicles, allLogs, allReminders, languagePreference, currencyPreference, navigateTo, tx } = useAppState();
+  const [adding, setAdding] = useState(false);
+
+  const infos = useMemo(() => activeReminderInfos(vehicles, allReminders, allLogs, languagePreference), [vehicles, allReminders, allLogs, languagePreference]);
+  const hero = infos[0];
+  const comingUp = infos.slice(1, 5);
+  const year = todayISO().slice(0, 4);
+  const yearLogs = allLogs.filter((l) => l.date?.startsWith(year) && vehicles.some((v) => v.id === l.vehicleId));
+  const yearSpend = yearLogs.reduce((sum, l) => sum + (l.cost || 0), 0);
+  const carsWithoutReminders = vehicles.filter((v) => !infos.some((i) => i.vehicle.id === v.id));
+
+  const today = new Intl.DateTimeFormat(languagePreference === 'zh-TW' ? 'zh-TW' : 'en-US', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date());
+
+  return (
+    <div className="flex flex-col gap-6 sm:gap-7">
+      <div className="flex justify-between items-end gap-3">
+        <div>
+          <p className="text-sm font-medium text-gray-600">{today}</p>
+          <h1 className="mt-0.5 font-display text-[30px] sm:text-4xl font-extrabold tracking-tight">{tx('Your garage', '我的車庫')}</h1>
         </div>
-        <div className="relative z-10 max-w-xl">
-          <div className="inline-flex items-center space-x-1.5 bg-slate-800 text-blue-400 px-3 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase mb-3">
-            <Sparkles className="h-3 w-3 animate-pulse" />
-            <span>{t('dash.smartTelemetry')}</span>
-          </div>
-          <h1 className="text-2xl font-bold font-sans tracking-tight">
-            {t('dash.fleetControl')}
-          </h1>
-          <p className="mt-1 text-slate-300 text-sm leading-relaxed">
-            {t('dash.fleetControlDesc')}
-          </p>
-        </div>
+        <span className="hidden sm:block">
+          <button onClick={() => setAdding(true)} className={btn.secondary}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            {tx('Add car', '新增車輛')}
+          </button>
+        </span>
+        <button onClick={() => setAdding(true)} aria-label={tx('Add car', '新增車輛')} className="sm:hidden h-11 w-11 rounded-full border border-gray-300 bg-white inline-flex items-center justify-center cursor-pointer">
+          <Plus className="h-5 w-5" aria-hidden="true" />
+        </button>
       </div>
 
-      {/* 1. NEEDS ATTENTION: CRITICAL ACTION REQUIRED MODULE AT TOP */}
-      <div id="needs-attention-module" className="bg-white rounded-2xl border border-slate-100 shadow-sm p-5 space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-          <div className="flex items-center space-x-2">
-            <AlertTriangle className={`h-5 w-5 shrink-0 ${activeAlertsCount > 0 ? 'text-rose-500 animate-bounce' : 'text-slate-400'}`} />
-            <h2 className="font-bold text-slate-900 font-sans text-sm uppercase tracking-wider">
-              {t('dash.needsAttention')}
-            </h2>
-          </div>
-          {activeAlertsCount > 0 ? (
-            <span className="bg-rose-50 text-rose-700 border border-rose-100 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider">
-              {activeAlertsCount} {activeAlertsCount > 1 ? t('dash.alertsPending') : t('dash.alertPending') || t('dash.alertsPending')}
-            </span>
-          ) : (
-            <span className="bg-emerald-50 text-emerald-700 border border-emerald-100 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider">
-              {t('dash.allNominal')}
-            </span>
-          )}
-        </div>
+      {vehicles.length === 0 ? (
+        <section className="bg-white rounded-3xl p-8 text-center flex flex-col items-center gap-3">
+          <h2 className="font-display text-2xl font-extrabold">{tx('Add your first car', '新增您的第一輛車')}</h2>
+          <p className="text-gray-600 max-w-md">{tx('Track services, get reminders before things are due, and see what you spend.', '記錄保養、在到期前收到提醒，並掌握花費。')}</p>
+          <button onClick={() => setAdding(true)} className={btn.primary}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            {tx('Add a car', '新增車輛')}
+          </button>
+        </section>
+      ) : (
+        <div className="flex flex-wrap gap-6 items-start">
+          <div className="flex-[2_1_440px] min-w-0 flex flex-col gap-6">
+            {hero ? (
+              <React.Fragment key={hero.reminder.id}>
+                <NextUpCard info={hero} />
+              </React.Fragment>
+            ) : (
+              <section className="bg-white rounded-3xl p-6">
+                <p className="text-xs font-bold uppercase tracking-[0.12em] text-brand">{tx('Next up', '下一項保養')}</p>
+                <h2 className="mt-1 font-display text-3xl font-extrabold">{tx('Nothing due', '目前沒有待辦')}</h2>
+                <p className="mt-1.5 text-gray-600">{tx('Log a service and the next reminder is set for you.', '登錄保養後，系統會自動設定下一次提醒。')}</p>
+              </section>
+            )}
 
-        {activeAlertsCount === 0 ? (
-          <div className="py-8 text-center space-y-2">
-            <div className="bg-emerald-50 text-emerald-600 rounded-full h-11 w-11 flex items-center justify-center mx-auto">
-              <CheckCircle className="h-5.5 w-5.5" />
-            </div>
-            <p className="text-slate-900 font-bold text-sm">{t('dash.perfectHealth')}</p>
-            <p className="text-slate-500 text-xs max-w-md mx-auto leading-relaxed">
-              {t('dash.noAlerts')}
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-3.5 max-h-[350px] overflow-y-auto pr-1">
-            {/* 1. Overdue Reminders (Extreme priority) */}
-            {overdueAlerts.map((alert) => (
-              <div 
-                key={alert.id} 
-                id={`alert-overdue-${alert.id}`}
-                className="p-3.5 bg-rose-50/80 border border-rose-100 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-3 transition hover:bg-rose-50"
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center space-x-2">
-                    <span className="font-bold text-slate-900 text-xs uppercase tracking-wider bg-white px-2 py-0.5 rounded shadow-xs border border-slate-100">
-                      {alert.vehicleName}
-                    </span>
-                    <span className="font-mono bg-rose-100 text-rose-800 px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider">
-                      {t('dash.overdue')}
-                    </span>
-                  </div>
-                  <h4 className="font-bold text-rose-950 text-sm">{alert.serviceType}</h4>
-                  <p className="text-xs text-rose-700 italic font-mono flex items-center">
-                    <AlertTriangle className="h-3 w-3 mr-1 text-rose-600 shrink-0" />
-                    <span>{localizeServerText(alert.statusReason, unitPreference, languagePreference)}</span>
-                  </p>
-                </div>
-                
-                <button
-                  id={`btn-resolve-overdue-${alert.id}`}
-                  onClick={() => handleResolveReminder(alert.vehicleId, alert.id)}
-                  disabled={completingId === alert.id}
-                  className="self-start md:self-center bg-white border border-rose-200 hover:bg-rose-100/50 px-3.5 py-1.5 rounded-lg text-xs font-bold text-rose-700 flex items-center space-x-1.5 transition cursor-pointer select-none shrink-0 shadow-sm"
-                >
-                  <CheckCircle className="h-3.5 w-3.5" />
-                  <span>{completingId === alert.id ? t('dash.resolving') : t('dash.completeDismiss')}</span>
-                </button>
-              </div>
-            ))}
-
-            {/* 2. Due Soon Reminders (High warning) */}
-            {dueAlerts.map((alert) => (
-              <div 
-                key={alert.id} 
-                id={`alert-due-${alert.id}`}
-                className="p-3.5 bg-amber-50/80 border border-amber-100 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-3 transition hover:bg-amber-50"
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center space-x-2">
-                    <span className="font-bold text-slate-900 text-xs uppercase tracking-wider bg-white px-2 py-0.5 rounded shadow-xs border border-slate-100">
-                      {alert.vehicleName}
-                    </span>
-                    <span className="font-mono bg-amber-100 text-amber-800 px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider">
-                      {t('dash.dueSoon')}
-                    </span>
-                  </div>
-                  <h4 className="font-bold text-amber-950 text-sm">{alert.serviceType}</h4>
-                  <p className="text-xs text-amber-800 font-mono flex items-center">
-                    <AlertTriangle className="h-3 w-3 mr-1 text-amber-600 shrink-0" />
-                    <span>{localizeServerText(alert.statusReason, unitPreference, languagePreference)}</span>
-                  </p>
-                </div>
-
-                <button
-                  id={`btn-resolve-due-${alert.id}`}
-                  onClick={() => handleResolveReminder(alert.vehicleId, alert.id)}
-                  disabled={completingId === alert.id}
-                  className="self-start md:self-center bg-white border border-amber-200 hover:bg-amber-100/50 px-3.5 py-1.5 rounded-lg text-xs font-bold text-amber-700 flex items-center space-x-1.5 transition cursor-pointer select-none shrink-0 shadow-sm"
-                >
-                  <CheckCircle className="h-3.5 w-3.5" />
-                  <span>{completingId === alert.id ? t('dash.resolving') : t('dash.completeDismiss')}</span>
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* 2. QUICK STATS SUMMARY BLOCK */}
-      <div id="quick-stats-summary" className="space-y-4">
-        <h3 className="font-bold text-slate-900 text-xs uppercase tracking-wider font-sans">
-          {t('settings.profileInfo')}
-        </h3>
-        
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Quick Stat 1: Total money spent on maintenance this year */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-xs flex items-center space-x-4">
-            <div className="bg-blue-50 text-blue-600 p-3.5 rounded-xl shrink-0">
-              <DollarSign className="h-5.5 w-5.5" />
-            </div>
-            <div>
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none">{t('dash.annualSpend')} ({new Date().getFullYear()})</p>
-              <p id="annual-spend-stat" className="text-xl font-black text-slate-900 font-mono mt-1">
-                {formatCurrencyValue(totalSpendThisYear, currencyPreference, languagePreference)}
-              </p>
-            </div>
-          </div>
-
-          {/* Quick Stat 2: Total vehicles registered */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-xs flex items-center space-x-4">
-            <div className="bg-slate-50 text-slate-600 p-3.5 rounded-xl shrink-0">
-              <Car className="h-5.5 w-5.5" />
-            </div>
-            <div>
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none">{t('dash.totalVehicles')}</p>
-              <p id="fleet-count-stat" className="text-xl font-black text-slate-900 mt-1">
-                {totalVehicles} {languagePreference === 'zh-TW' ? '部有效車輛' : `Active Auto${totalVehicles !== 1 ? 's' : ''}`}
-              </p>
-            </div>
-          </div>
-
-          {/* Quick Stat 3: Total maintenance tasks logged */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-xs flex items-center space-x-4">
-            <div className="bg-emerald-50 text-emerald-600 p-3.5 rounded-xl shrink-0">
-              <CalendarCheck className="h-5.5 w-5.5" />
-            </div>
-            <div>
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none">{t('reminder.type.mileage')}</p>
-              <p id="total-repairs-count-stat" className="text-xl font-black text-slate-900 mt-1">
-                {totalLogsCount} {languagePreference === 'zh-TW' ? '筆紀錄' : 'Records'}
-              </p>
-            </div>
-          </div>
-
-          {/* Quick Stat 4: Cumulative investment spend */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-xs flex items-center space-x-4">
-            <div className="bg-violet-50 text-violet-600 p-3.5 rounded-xl shrink-0">
-              <DollarSign className="h-5.5 w-5.5 text-violet-500" />
-            </div>
-            <div>
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none">{t('dash.allTimeSpend')}</p>
-              <p className="text-xl font-black text-blue-950 font-mono mt-1">
-                {formatCurrencyValue(totalSpendAllTime, currencyPreference, languagePreference)}
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 3. QUICK VEHICLE SELECTOR GRID & ACCESS */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-3 bg-white rounded-2xl border border-slate-100 shadow-sm p-5 space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h3 className="font-bold text-slate-900 font-sans text-sm uppercase tracking-wider">
-              {t('dash.garagedVehicles')}
-            </h3>
-            <button 
-              id="btn-see-all-vehicles"
-              onClick={() => navigateTo('vehicles')} 
-              className="text-xs font-bold text-blue-600 hover:text-blue-700 cursor-pointer transition select-none"
-            >
-              {t('dash.configureFleet')}
-            </button>
-          </div>
-
-          {vehicles.length === 0 ? (
-            <div className="py-12 text-center space-y-3">
-              <Car className="text-slate-300 h-12 w-12 mx-auto" />
-              <div>
-                <p className="text-sm font-semibold text-slate-950">{t('dash.noAutosRecorded')}</p>
-                <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto leading-relaxed">
-                  {t('dash.noAutosDesc')}
-                </p>
-              </div>
-              <button
-                id="btn-garage-onboarding"
-                onClick={() => navigateTo('vehicles')}
-                className="bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs py-2 px-4 rounded-xl shadow-sm cursor-pointer transition"
-              >
-                {t('dash.addFirstVehicleBtn')}
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <SectionTitle action={<span className="text-sm text-gray-600">{vehicles.length} {tx(vehicles.length === 1 ? 'car' : 'cars', '輛車')}</span>}>{tx('Vehicles', '車輛')}</SectionTitle>
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4">
               {vehicles.map((v) => (
-                <button
-                  key={v.id}
-                  id={`dashboard-vehicle-card-${v.id}`}
-                  onClick={() => navigateTo('vehicle-detail', v.id)}
-                  className="text-left p-4 rounded-xl border border-slate-155 hover:border-blue-300 hover:shadow-xs transition group select-none flex flex-col justify-between h-34 w-full bg-slate-50/55 hover:bg-white cursor-pointer"
-                >
-                  <div className="space-y-1">
-                    <p className="text-xs font-extrabold text-slate-400 font-mono leading-none">
-                      {v.year} {t('dash.yearSpec')}
-                    </p>
-                    <h4 className="font-bold text-slate-900 group-hover:text-blue-600 transition text-sm truncate max-w-full">
-                      {v.make} {v.model}
-                    </h4>
-                  </div>
-
-                  <div className="flex items-end justify-between pt-2 border-t border-slate-100">
-                    <div>
-                      <p className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">{t('garage.odometer')}</p>
-                      <p className="text-xs font-bold font-mono text-slate-700">
-                        {formatDistance(v.currentMileage, unitPreference)}
-                      </p>
-                    </div>
-                    
-                    <div className="flex items-center space-x-1.5 text-xs text-slate-500 font-mono bg-white px-2.5 py-1 rounded-lg border border-slate-200 shadow-2xs group-hover:bg-blue-50 group-hover:text-blue-700 group-hover:border-blue-100 transition">
-                      <span className="font-bold">{v.logsCount || 0} {t('dash.logsCount')}</span>
-                      <ChevronRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
-                    </div>
-                  </div>
-                </button>
+                <React.Fragment key={v.id}>
+                  <VehicleCard vehicle={v} next={nextFor(v.id, infos)} />
+                </React.Fragment>
               ))}
             </div>
-          )}
+          </div>
+
+          <div className="flex-[1_1_280px] min-w-0 flex flex-col gap-6">
+            <section className="bg-white rounded-3xl p-5 sm:p-6">
+              <h2 className="font-display text-xl font-extrabold mb-4">{tx('Coming up', '即將到來')}</h2>
+              {comingUp.length === 0 && carsWithoutReminders.length === 0 ? (
+                <p className="text-sm text-gray-600">{tx('Nothing else scheduled.', '沒有其他排程。')}</p>
+              ) : (
+                <ol className="grid grid-cols-[16px_1fr] gap-x-3">
+                  {comingUp.map((i) => (
+                    <li key={i.reminder.id} className="contents">
+                      <span aria-hidden="true" className={`mt-1 h-3 w-3 rounded-full ${i.status === 'upcoming' ? 'border-[2.5px] border-gray-900' : 'bg-urgent'}`} />
+                      <button onClick={() => navigateTo('vehicle-detail', i.vehicle.id)} className="text-left pb-4 cursor-pointer group">
+                        <p className="font-semibold group-hover:underline">{serviceLabel(i.reminder.serviceType, languagePreference)}</p>
+                        <p className={`text-sm ${i.status === 'upcoming' ? 'text-gray-600' : 'text-urgent font-semibold'}`}>
+                          {i.whenText} · {i.vehicle.model}
+                        </p>
+                      </button>
+                    </li>
+                  ))}
+                  {carsWithoutReminders.map((v) => (
+                    <li key={v.id} className="contents">
+                      <span aria-hidden="true" className="mt-1 h-3 w-3 rounded-full border-[2.5px] border-gray-400" />
+                      <div className="pb-4">
+                        <p className="font-semibold text-gray-700">{tx(`${v.model} has no reminders`, `${v.model} 尚無提醒`)}</p>
+                        <button onClick={() => navigateTo('vehicle-detail', v.id)} className="text-sm font-bold text-brand hover:underline cursor-pointer">
+                          {tx('Add one', '新增提醒')}
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+
+            <section className="bg-white rounded-3xl p-5 sm:p-6">
+              <p className="text-sm font-medium text-gray-600">{tx(`Spent in ${year}`, `${year} 年花費`)}</p>
+              <p className="font-display text-3xl font-extrabold mt-0.5">{formatCurrencyValue(yearSpend, currencyPreference, languagePreference)}</p>
+              <p className="text-sm text-gray-600 mt-0.5">
+                {tx(`${yearLogs.length} service${yearLogs.length === 1 ? '' : 's'} · ${vehicles.length} car${vehicles.length === 1 ? '' : 's'}`, `${yearLogs.length} 次保養 · ${vehicles.length} 輛車`)}
+              </p>
+              <button onClick={() => navigateTo('history')} className="mt-3 text-sm font-bold text-brand hover:underline cursor-pointer">
+                {tx('See history', '查看紀錄')}
+              </button>
+            </section>
+          </div>
         </div>
-      </div>
+      )}
+
+      {adding && <VehicleDialog vehicle={null} onClose={() => setAdding(false)} onSaved={(id) => navigateTo('vehicle-detail', id)} />}
     </div>
   );
 }
+

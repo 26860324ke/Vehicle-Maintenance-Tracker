@@ -1,208 +1,123 @@
 /**
- * DriveCare: High-Performance Vehicle Maintenance Tracker Dashboard
- * Fully compiled with responsive layout, real-time sync with NodeJS/Express JSON persistence,
- * and adaptive theme control.
+ * DriveCare app shell: side menu on tablets and desktops, bottom tab bar on phones.
  */
-
 import React from 'react';
-import { AppStateProvider, useAppState } from './context/AppContext';
+import { Car, History, Home, Plus, Settings } from 'lucide-react';
+import { ActiveTab, AppStateProvider, useAppState } from './context/AppContext';
 import LoginScreen from './components/LoginScreen';
 import DashboardScreen from './components/DashboardScreen';
 import VehiclesScreen from './components/VehiclesScreen';
 import VehicleDetailScreen from './components/VehicleDetailScreen';
+import HistoryScreen from './components/HistoryScreen';
 import SettingsScreen from './components/SettingsScreen';
-import { 
-  Car, Wrench, LayoutDashboard, Settings, LogOut, ChevronRight, Menu, X, CheckSquare
-} from 'lucide-react';
+import { LogServiceDialog } from './components/dialogs';
+import { Logo } from './components/ui';
+
+type NavKey = 'dashboard' | 'vehicles' | 'history' | 'settings';
 
 function AppLayout() {
-  const { 
-    isAuthenticated, isSessionLoading, activeTab, navigateTo, logout, user,
-    unitPreference, setUnitPreference, t 
-  } = useAppState();
-
-  const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
+  const { user, isAuthenticated, isSessionLoading, activeTab, selectedVehicleId, navigateTo, logServiceVehicleId, openLogService, closeLogService, tx } = useAppState();
 
   if (isSessionLoading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center space-y-4">
-        <div className="relative">
-          <div className="h-14 w-14 rounded-full border-4 border-blue-100 border-t-blue-600 animate-spin" />
-          <div className="absolute inset-0 flex items-center justify-center">
-            <Car className="h-5 w-5 text-blue-600 animate-pulse" />
-          </div>
-        </div>
-        <div className="text-center">
-          <p className="text-sm font-semibold text-slate-800">{t('auth.loadingSession')}</p>
-          <p className="text-xs text-slate-400 mt-1">{t('auth.loadingDesc')}</p>
-        </div>
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="h-10 w-10 rounded-full border-4 border-brand-soft border-t-brand animate-spin" />
       </div>
     );
   }
 
-  // Not authenticated: Render login structure
-  if (!isAuthenticated) {
-    return <LoginScreen />;
-  }
+  if (!isAuthenticated) return <LoginScreen />;
 
-  // Renders the correct screen based on routing state loaded from context
-  const renderTabContent = () => {
-    switch (activeTab) {
-      case 'dashboard':
-        return <DashboardScreen />;
-      case 'vehicles':
-        return <VehiclesScreen />;
-      case 'vehicle-detail':
-        return <VehicleDetailScreen />;
-      case 'settings':
-        return <SettingsScreen />;
-      default:
-        return <DashboardScreen />;
-    }
+  const nav: Array<{ key: NavKey; label: string; icon: typeof Home }> = [
+    { key: 'dashboard', label: tx('Home', '首頁'), icon: Home },
+    { key: 'vehicles', label: tx('Garage', '車庫'), icon: Car },
+    { key: 'history', label: tx('History', '紀錄'), icon: History },
+    { key: 'settings', label: tx('Settings', '設定'), icon: Settings },
+  ];
+  const isActive = (key: NavKey) => activeTab === key || (key === 'vehicles' && activeTab === 'vehicle-detail');
+
+  const screens: Partial<Record<ActiveTab, React.ReactNode>> = {
+    dashboard: <DashboardScreen />,
+    vehicles: <VehiclesScreen />,
+    'vehicle-detail': <VehicleDetailScreen />,
+    history: <HistoryScreen />,
+    settings: <SettingsScreen />,
   };
 
-  const navItems = [
-    { key: 'dashboard', tKey: 'nav.dashboard', icon: LayoutDashboard },
-    { key: 'vehicles', tKey: 'nav.garage', icon: Car },
-    { key: 'settings', tKey: 'nav.settings', icon: Settings },
-  ];
-
   return (
-    <div className="min-h-screen bg-slate-50/50 flex flex-col font-sans">
-      
-      {/* 1. TOP NAV BAR (Responsive) */}
-      <header className="bg-slate-900 border-b border-slate-800 text-white sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between items-center h-16">
-            <button 
-              onClick={() => navigateTo('dashboard')}
-              className="flex items-center space-x-2.5 text-left focus:outline-none cursor-pointer select-none"
+    <div className="min-h-screen md:flex">
+      {/* Side menu: tablets and desktops */}
+      <aside className="hidden md:flex md:sticky md:top-0 md:h-screen w-60 lg:w-64 shrink-0 flex-col gap-6 bg-white border-r border-gray-200 px-4 py-7">
+        <button onClick={() => navigateTo('dashboard')} className="flex items-center gap-2.5 px-2 cursor-pointer">
+          <Logo size={34} />
+          <span className="font-display text-xl font-extrabold">DriveCare</span>
+        </button>
+        <nav aria-label={tx('Main', '主選單')} className="flex flex-col gap-1">
+          {nav.map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              onClick={() => navigateTo(key)}
+              aria-current={isActive(key) ? 'page' : undefined}
+              className={`h-11 px-3 rounded-xl flex items-center gap-2.5 text-sm cursor-pointer transition ${
+                isActive(key) ? 'bg-brand-soft text-brand font-bold' : 'text-gray-700 font-semibold hover:bg-gray-100'
+              }`}
             >
-              <div className="bg-blue-600 p-1.5 rounded-lg text-white">
-                <Car className="h-5 w-5" />
-              </div>
-              <div>
-                <span className="font-bold text-base tracking-tight block">{t('app.name')}</span>
-                <span className="text-[10px] text-slate-400 block font-mono leading-none">{t('app.desc')}</span>
-              </div>
+              <Icon className="h-5 w-5" aria-hidden="true" />
+              {label}
             </button>
-
-            {/* Desktop Navigation Links */}
-            <nav className="hidden md:flex space-x-1">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeTab === item.key || (item.key === 'vehicles' && activeTab === 'vehicle-detail');
-                return (
-                  <button
-                    key={item.key}
-                    onClick={() => {
-                      navigateTo(item.key as any);
-                    }}
-                    className={`flex items-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer select-none transition ${
-                      isActive 
-                        ? 'bg-blue-600 text-white shadow-md shadow-blue-900/15' 
-                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" />
-                    <span>{t(item.tKey)}</span>
-                  </button>
-                );
-              })}
-             </nav>
-
-             {/* Desktop user Profile area */}
-             <div className="hidden md:flex items-center space-x-3.5">
-              <div className="text-right">
-                <p className="text-xs font-bold text-white leading-none">{user?.name}</p>
-                <span className="text-[9px] text-slate-400 font-mono mt-1 block">{t('common.role')}</span>
-              </div>
-              <button
-                onClick={logout}
-                className="text-slate-400 hover:text-red-400 transition cursor-pointer"
-                title="Sign out of your session"
-              >
-                <LogOut className="h-4.5 w-4.5" />
-              </button>
-            </div>
-
-            {/* Mobile menu trigger */}
-            <div className="flex md:hidden">
-              <button
-                onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                className="text-slate-300 hover:text-white p-2 rounded-lg cursor-pointer"
-              >
-                {mobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
-              </button>
-            </div>
-          </div>
-        </div>
-
-            {/* Mobile Navigation Drawer Dropdown */}
-        {mobileMenuOpen && (
-          <div className="md:hidden bg-slate-900 border-t border-slate-800 px-2 py-3 space-y-1.5 shadow-xl">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.key || (item.key === 'vehicles' && activeTab === 'vehicle-detail');
-              return (
-                <button
-                  key={item.key}
-                  onClick={() => {
-                    navigateTo(item.key as any);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`w-full flex items-center space-x-3 px-4 py-2.5 rounded-xl text-sm font-semibold transition ${
-                    isActive 
-                      ? 'bg-blue-600 text-white' 
-                      : 'text-slate-300 hover:bg-slate-800'
-                  }`}
-                >
-                  <Icon className="h-4.5 w-4.5" />
-                  <span>{t(item.tKey)}</span>
-                </button>
-              );
-            })}
-            
-            <div className="border-t border-slate-800/85 mt-2.5 pt-2 px-4 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold text-white">{user?.name}</p>
-                <p className="text-[10px] text-slate-500">{user?.email}</p>
-              </div>
-              <button
-                onClick={() => {
-                  logout();
-                  setMobileMenuOpen(false);
-                }}
-                className="text-red-400 hover:text-red-300 text-xs font-bold flex items-center space-x-1"
-              >
-                <LogOut className="h-4 w-4" />
-                <span>{t('nav.logout')}</span>
-              </button>
-            </div>
-          </div>
+          ))}
+        </nav>
+        <button onClick={() => openLogService()} className="h-12 rounded-xl bg-gray-900 text-white text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-gray-800 cursor-pointer">
+          <Plus className="h-[18px] w-[18px]" strokeWidth={2.6} aria-hidden="true" />
+          {tx('Log a service', '登錄保養')}
+        </button>
+        {user && (
+          <button onClick={() => navigateTo('settings')} className="mt-auto flex items-center gap-2.5 rounded-xl p-2 text-left hover:bg-gray-100 cursor-pointer">
+            <span aria-hidden="true" className="h-9 w-9 shrink-0 rounded-full bg-brand-soft text-brand font-bold inline-flex items-center justify-center">
+              {(user.name || user.email || '?').trim().charAt(0).toUpperCase()}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-semibold truncate">{user.name}</span>
+              <span className="block text-xs text-gray-600 truncate">{user.email}</span>
+            </span>
+          </button>
         )}
-      </header>
+      </aside>
 
-      {/* 2. MAIN HUB WORKSPACE GRID */}
-      <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-8">
-        <div className="animate-fade-in duration-300">
-          {renderTabContent()}
-        </div>
+      <main className="flex-1 min-w-0 px-5 sm:px-8 lg:px-12 pt-[max(2.5rem,env(safe-area-inset-top))] md:pt-9 pb-32 md:pb-12">
+        <div className="max-w-[1040px] mx-auto">{screens[activeTab] ?? <DashboardScreen />}</div>
       </main>
 
-      {/* 3. FOOTER */}
-      <footer className="bg-white border-t border-slate-100 text-slate-550 py-6 mt-12">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs">
-          <div className="flex items-center space-x-1.5 text-slate-400">
-            <CheckSquare className="h-4 w-4 text-emerald-500" />
-            <span>{t('common.footer.compliance')}</span>
-          </div>
-          <p className="text-slate-400">
-            &copy; {new Date().getFullYear()} {t('common.footer.copy')}
-          </p>
-        </div>
-      </footer>
+      {/* Bottom tab bar: phones */}
+      <nav
+        aria-label={tx('Main', '主選單')}
+        className="md:hidden fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur border-t border-gray-200 grid grid-cols-5 items-start px-2 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+      >
+        {[nav[0], nav[1], null, nav[2], nav[3]].map((item, idx) =>
+          item ? (
+            <button
+              key={item.key}
+              onClick={() => navigateTo(item.key)}
+              aria-current={isActive(item.key) ? 'page' : undefined}
+              className={`h-12 flex flex-col items-center justify-center gap-0.5 text-[11px] cursor-pointer ${isActive(item.key) ? 'text-brand font-bold' : 'text-gray-600 font-semibold'}`}
+            >
+              <item.icon className="h-6 w-6" aria-hidden="true" />
+              {item.label}
+            </button>
+          ) : (
+            <button
+              key={`add-${idx}`}
+              onClick={() => openLogService(activeTab === 'vehicle-detail' && selectedVehicleId ? selectedVehicleId : undefined)}
+              aria-label={tx('Log a service', '登錄保養')}
+              className="justify-self-center -mt-7 h-14 w-14 rounded-full border-4 border-white bg-gray-900 text-white inline-flex items-center justify-center shadow-md cursor-pointer"
+            >
+              <Plus className="h-6 w-6" strokeWidth={2.6} aria-hidden="true" />
+            </button>
+          ),
+        )}
+      </nav>
 
+      {logServiceVehicleId !== null && <LogServiceDialog vehicleId={logServiceVehicleId} onClose={closeLogService} />}
     </div>
   );
 }

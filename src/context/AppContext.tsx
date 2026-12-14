@@ -1,6 +1,7 @@
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
 import { api, setToken, getToken } from '../lib/api';
-import { User, Vehicle, VehicleWithDetails, Reminder } from '../types';
+import { User, Vehicle, VehicleWithDetails, Reminder, MaintenanceLog } from '../types';
+import { ThemeId, DEFAULT_THEME, THEME_STORAGE_KEY, THEMES, applyTheme } from '../lib/theme';
 import { LanguageType, CurrencyType, getTranslation } from '../lib/i18n';
 
 interface AlertStatusData {
@@ -9,7 +10,7 @@ interface AlertStatusData {
   upcoming: Array<Reminder & { vehicleName: string; statusReason: string }>;
 }
 
-export type ActiveTab = 'dashboard' | 'vehicles' | 'vehicle-detail' | 'settings' | 'login' | 'register';
+export type ActiveTab = 'dashboard' | 'vehicles' | 'vehicle-detail' | 'history' | 'settings' | 'login' | 'register';
 
 interface AppContextType {
   // Authentication states
@@ -25,6 +26,7 @@ interface AppContextType {
   globalAlerts: AlertStatusData | null;
   vehicles: Array<Vehicle & { logsCount: number; remindersCount: number; lastServiceDate: string }>;
   activeVehicleDetails: VehicleWithDetails | null;
+  vehicleDetailError: string | null;
   unitPreference: 'imperial' | 'metric';
   setUnitPreference: (unit: 'imperial' | 'metric') => void;
 
@@ -34,6 +36,21 @@ interface AppContextType {
   currencyPreference: CurrencyType;
   setCurrencyPreference: (curr: CurrencyType) => void;
   t: (key: string) => string;
+  /** Inline bilingual text: returns zh when the language is Traditional Chinese. */
+  tx: (en: string, zh: string) => string;
+
+  // Theme colour
+  themePreference: ThemeId;
+  setThemePreference: (theme: ThemeId) => void;
+
+  // Every record on the device (for the dashboard and history)
+  allLogs: MaintenanceLog[];
+  allReminders: Reminder[];
+
+  // Global "log a service" dialog (null = closed, '' = pick a vehicle)
+  logServiceVehicleId: string | null;
+  openLogService: (vehicleId?: string) => void;
+  closeLogService: () => void;
 
   // API Refreshers
   refreshAllData: () => Promise<void>;
@@ -43,11 +60,30 @@ interface AppContextType {
   login: (email: string, password: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   clearAuthError: () => void;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
+
+// Safe standard Storage wrapper for private/highly-sandboxed environments (e.g. Safari / custom iframe)
+const safeLocalStorage = {
+  getItem(key: string): string | null {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        return window.localStorage.getItem(key);
+      }
+    } catch (_) {}
+    return null;
+  },
+  setItem(key: string, value: string): void {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(key, value);
+      }
+    } catch (_) {}
+  }
+};
 
 export function AppStateProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<Omit<User, 'passwordHash'> | null>(null);
@@ -61,6 +97,31 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const [globalAlerts, setGlobalAlerts] = useState<AlertStatusData | null>(null);
   const [vehicles, setVehicles] = useState<Array<Vehicle & { logsCount: number; remindersCount: number; lastServiceDate: string }>>([]);
   const [activeVehicleDetails, setActiveVehicleDetails] = useState<VehicleWithDetails | null>(null);
+  const [vehicleDetailError, setVehicleDetailError] = useState<string | null>(null);
+  const [allLogs, setAllLogs] = useState<MaintenanceLog[]>([]);
+  const [allReminders, setAllReminders] = useState<Reminder[]>([]);
+  const [logServiceVehicleId, setLogServiceVehicleId] = useState<string | null>(null);
+
+  const [themePreference, setThemePreferenceState] = useState<ThemeId>(() => {
+    const saved = safeLocalStorage.getItem(THEME_STORAGE_KEY);
+    return THEMES.some((th) => th.id === saved) ? (saved as ThemeId) : DEFAULT_THEME;
+  });
+
+  const setThemePreference = (theme: ThemeId) => {
+    setThemePreferenceState(theme);
+    safeLocalStorage.setItem(THEME_STORAGE_KEY, theme);
+  };
+
+  useEffect(() => {
+    applyTheme(themePreference);
+  }, [themePreference]);
+
+  useEffect(() => {
+    document.documentElement.lang = languagePreference === 'zh-TW' ? 'zh-Hant' : 'en';
+  });
+
+  const openLogService = (vehicleId?: string) => setLogServiceVehicleId(vehicleId ?? '');
+  const closeLogService = () => setLogServiceVehicleId(null);
 
   const [unitPreference, setUnitPreferenceState] = useState<'imperial' | 'metric'>('metric');
 
@@ -70,30 +131,32 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   };
 
   const [languagePreference, setLanguagePreferenceState] = useState<LanguageType>(() => {
-    const saved = localStorage.getItem('drivecare_language_preference');
+    const saved = safeLocalStorage.getItem('drivecare_language_preference');
     return (saved === 'en' || saved === 'zh-TW') ? saved : 'en';
   });
 
   const [currencyPreference, setCurrencyPreferenceState] = useState<CurrencyType>(() => {
-    const saved = localStorage.getItem('drivecare_currency_preference');
+    const saved = safeLocalStorage.getItem('drivecare_currency_preference');
     return (saved === 'CAD' || saved === 'TWD') ? saved : 'CAD';
   });
 
   const setLanguagePreference = (lang: LanguageType) => {
     setLanguagePreferenceState(lang);
-    localStorage.setItem('drivecare_language_preference', lang);
+    safeLocalStorage.setItem('drivecare_language_preference', lang);
   };
 
   const setCurrencyPreference = (curr: CurrencyType) => {
     setCurrencyPreferenceState(curr);
-    localStorage.setItem('drivecare_currency_preference', curr);
+    safeLocalStorage.setItem('drivecare_currency_preference', curr);
   };
 
   const t = (key: string) => {
     return getTranslation(key, languagePreference);
   };
 
-  // Authenticate session on boot or token changes
+  const tx = (en: string, zh: string) => (languagePreference === 'zh-TW' ? zh : en);
+
+  // Restore a signed-in session on load
   useEffect(() => {
     const initializeSession = async () => {
       const savedToken = getToken();
@@ -133,30 +196,61 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     }
   }, [isAuthenticated, activeTab, selectedVehicleId]);
 
+  // Increments on every refresh so a slower, older refresh can't overwrite newer data.
+  const refreshCounter = useRef(0);
+
   const refreshAllData = async () => {
     if (!isAuthenticated) return;
-    try {
-      // 1. Fetch user vehicles
-      const vehiclesList = await api.vehicles.list();
-      setVehicles(vehiclesList);
+    const refreshId = ++refreshCounter.current;
+    const isStale = () => refreshId !== refreshCounter.current;
 
-      // 2. Fetch global alert checks
-      const alerts = await api.reminders.getGlobalAlerts();
-      setGlobalAlerts(alerts);
-
-      // 3. Fetch active vehicle if chosen
-      if (selectedVehicleId) {
+    // 1. Load the selected vehicle first, independent of the other steps,
+    //    so a failure elsewhere can never leave the detail screen empty.
+    if (selectedVehicleId) {
+      try {
         const detail = await api.vehicles.get(selectedVehicleId);
-        setActiveVehicleDetails(detail);
-      } else {
-        setActiveVehicleDetails(null);
+        if (!isStale()) {
+          setActiveVehicleDetails(detail);
+          setVehicleDetailError(null);
+        }
+      } catch (err: any) {
+        console.error('Failed to load vehicle details:', err);
+        if (!isStale()) setVehicleDetailError(err?.message || 'Failed to load vehicle');
+      }
+    } else if (!isStale()) {
+      setActiveVehicleDetails(null);
+      setVehicleDetailError(null);
+    }
+
+    // 2. Every car, service and reminder the user owns, in one parallel read.
+    try {
+      const all = await api.loadAll();
+      if (!isStale()) {
+        setVehicles(all.vehicles);
+        setAllLogs(all.logs);
+        setAllReminders(all.reminders);
       }
     } catch (err) {
-      console.error('Failed to sync state from Express server:', err);
+      console.error('Failed to load your garage:', err);
     }
   };
 
-  const navigateTo = (tab: ActiveTab, vehicleId: string | null = null) => {
+  const navigateTo = async (tab: ActiveTab, vehicleId: string | null = null) => {
+    // Load the vehicle's details before switching screens, so the detail
+    // screen never renders empty for a frame.
+    if (vehicleId) {
+      try {
+        const detail = await api.vehicles.get(vehicleId);
+        setActiveVehicleDetails(detail);
+        setVehicleDetailError(null);
+      } catch (err: any) {
+        setActiveVehicleDetails(null);
+        setVehicleDetailError(err?.message || 'Failed to load vehicle');
+      }
+    } else {
+      setActiveVehicleDetails(null);
+      setVehicleDetailError(null);
+    }
     setSelectedVehicleId(vehicleId);
     setActiveTab(tab);
   };
@@ -206,12 +300,18 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const logout = () => {
-    setToken(null);
+  const logout = async () => {
+    try {
+      await api.auth.logout();
+    } catch (err) {
+      console.warn('Sign-out issue:', err);
+    }
     setTokenState(null);
     setUser(null);
     setIsAuthenticated(false);
     setVehicles([]);
+    setAllLogs([]);
+    setAllReminders([]);
     setGlobalAlerts(null);
     setSelectedVehicleId(null);
     setActiveVehicleDetails(null);
@@ -235,6 +335,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         globalAlerts,
         vehicles,
         activeVehicleDetails,
+        vehicleDetailError,
         unitPreference,
         setUnitPreference,
         languagePreference,
@@ -242,6 +343,14 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         currencyPreference,
         setCurrencyPreference,
         t,
+        tx,
+        themePreference,
+        setThemePreference,
+        allLogs,
+        allReminders,
+        logServiceVehicleId,
+        openLogService,
+        closeLogService,
         refreshAllData,
         navigateTo,
         login,

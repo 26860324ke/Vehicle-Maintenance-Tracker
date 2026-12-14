@@ -31,7 +31,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server successfully booted and listening on http://0.0.0.0:${PORT}`);
+    console.log(`Server running: open http://localhost:${PORT}`);
   });
 }
 

@@ -8,7 +8,8 @@ import {
   signInWithEmailAndPassword, 
   onAuthStateChanged,
   GoogleAuthProvider,
-  signInWithPopup
+  signInWithPopup,
+  signOut
 } from 'firebase/auth';
 import { 
   collection, 
@@ -22,6 +23,11 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType, cleanUndefined } from './firebase';
 import { User, Vehicle, MaintenanceLog, Reminder, ReminderType, AuthResponse } from '../types';
+
+// Newest first; tolerates records saved without a date.
+const byDateDesc = (a: { date?: string }, b: { date?: string }) => (b.date || '').localeCompare(a.date || '');
+
+type VehicleSummary = Vehicle & { logsCount: number; remindersCount: number; lastServiceDate: string; totalSpend: number; totalSpendThisYear: number };
 
 // Storage Helper Keys
 const TOKEN_KEY = 'vmt_token';
@@ -184,6 +190,11 @@ export const api = {
       }
     },
 
+    logout: async (): Promise<void> => {
+      setToken(null);
+      await signOut(auth);
+    },
+
     me: async (): Promise<{ user: Omit<User, 'passwordHash'> }> => {
       return new Promise((resolve, reject) => {
         const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
@@ -207,6 +218,49 @@ export const api = {
         });
       });
     },
+  },
+
+  /**
+   * Everything the signed-in user owns, read in parallel:
+   * cars with their totals, every service log and every reminder.
+   */
+  loadAll: async (): Promise<{ vehicles: VehicleSummary[]; logs: MaintenanceLog[]; reminders: Reminder[] }> => {
+    const currentUserId = getCurrentUserId();
+    try {
+      const q = query(collection(db, 'vehicles'), where('userId', '==', currentUserId));
+      const vehiclesSnapshot = await getDocs(q);
+      const vehicles = vehiclesSnapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Vehicle));
+      const currentYearStr = new Date().getFullYear().toString();
+
+      const perVehicle = await Promise.all(
+        vehicles.map(async (v) => {
+          const [logsSnap, remSnap] = await Promise.all([
+            getDocs(collection(db, 'vehicles', v.id, 'logs')),
+            getDocs(collection(db, 'vehicles', v.id, 'reminders')),
+          ]);
+          const logs = logsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as MaintenanceLog)).sort(byDateDesc);
+          const reminders = remSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Reminder));
+          const summary: VehicleSummary = {
+            ...v,
+            logsCount: logs.length,
+            remindersCount: reminders.filter((r) => !r.isCompleted).length,
+            lastServiceDate: logs[0]?.date || 'No logs',
+            totalSpend: logs.reduce((sum, l) => sum + (l.cost || 0), 0),
+            totalSpendThisYear: logs.filter((l) => l.date?.startsWith(currentYearStr)).reduce((sum, l) => sum + (l.cost || 0), 0),
+          };
+          return { summary, logs, reminders };
+        }),
+      );
+
+      return {
+        vehicles: perVehicle.map((p) => p.summary),
+        logs: perVehicle.flatMap((p) => p.logs).sort(byDateDesc),
+        reminders: perVehicle.flatMap((p) => p.reminders),
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'vehicles');
+      throw error;
+    }
   },
 
   // Vehicle Management services (Protected with User ID maps)
@@ -235,7 +289,7 @@ export const api = {
             .filter(log => log.date && log.date.startsWith(currentYearStr))
             .reduce((sum, log) => sum + (log.cost || 0), 0);
 
-          const sortedLogs = [...logs].sort((a, b) => b.date.localeCompare(a.date));
+          const sortedLogs = [...logs].sort(byDateDesc);
 
           result.push({
             ...v,
@@ -270,7 +324,7 @@ export const api = {
 
         const logs = logsSnapshot.docs
           .map(doc => ({ id: doc.id, ...doc.data() } as MaintenanceLog))
-          .sort((a, b) => b.date.localeCompare(a.date));
+          .sort(byDateDesc);
 
         const reminders = remindersSnapshot.docs
           .map(doc => ({ id: doc.id, ...doc.data() } as Reminder));
@@ -407,7 +461,7 @@ export const api = {
         const logsSnapshot = await getDocs(collection(db, 'vehicles', vehicleId, 'logs'));
         return logsSnapshot.docs
           .map(doc => ({ id: doc.id, ...doc.data() } as MaintenanceLog))
-          .sort((a, b) => b.date.localeCompare(a.date));
+          .sort(byDateDesc);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, pathStr);
         throw error;
